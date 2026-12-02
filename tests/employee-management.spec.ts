@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { Locator, Page } from "@playwright/test";
+import type { APIResponse, BrowserContext, Locator, Page } from "@playwright/test";
+import { environment } from "../config/environment";
 import { expect, test } from "../fixtures/auth.fixture";
 import type { DashboardPage } from "../pages/DashboardPage";
 import type { LoginCredentials, LoginPage } from "../pages/LoginPage";
 import type { MainNavigationPage } from "../pages/MainNavigationPage";
 import type { PimPage } from "../pages/PimPage";
+import { authStatePath } from "../utils/authState";
 import { appRoutes } from "../utils/routes";
 
 type Employee = {
@@ -119,6 +121,129 @@ async function removeEmployeeIfPresent(
     await expect(row).toHaveCount(0);
   }
 }
+
+async function responseData<T>(response: APIResponse): Promise<T> {
+  expect(response.ok(), `${response.url()}: ${response.status()} ${await response.text()}`).toBeTruthy();
+  return ((await response.json()) as { data: T }).data;
+}
+
+async function checkNonexistentEmployeeSearch(page: Page): Promise<void> {
+  const token = randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase();
+  const missingId = `Z${token.slice(0, 9)}`;
+  await page.goto(appRoutes.pimEmployeeList);
+  await expect(page.getByRole("heading", { name: "Employee Information" })).toBeVisible();
+  await employeeIdInput(page).fill(missingId);
+  const [response] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "GET" &&
+      response.url().includes("/api/v2/pim/employees?") &&
+      new URL(response.url()).searchParams.get("employeeId") === missingId,
+    ),
+    page.getByRole("button", { name: "Search", exact: true }).click(),
+  ]);
+  expect(response.ok(), `${response.url()}: ${response.status()}`).toBeTruthy();
+  await expect(noEmployeeResults(page)).toBeVisible();
+  await expect(employeeRow(page, missingId)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(noEmployeeResults(page)).not.toBeVisible();
+  const employee = page.locator(".oxd-input-group").filter({
+    has: page.getByText("Employee Name", { exact: true }),
+  });
+  const missingName = `Missing${token}`;
+  await employee.locator("input").fill(missingName);
+  await expect(page.locator(".oxd-autocomplete-dropdown").getByText("No Records Found", { exact: true })).toBeVisible();
+  const [nameResponse] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "GET" &&
+      response.url().includes("/api/v2/pim/employees?") &&
+      new URL(response.url()).searchParams.get("nameOrId") === missingName &&
+      new URL(response.url()).searchParams.get("model") === "detailed",
+    ),
+    page.getByRole("button", { name: "Search", exact: true }).click(),
+  ]);
+  expect(nameResponse.ok(), `${nameResponse.url()}: ${nameResponse.status()}`).toBeTruthy();
+  expect((await nameResponse.json()).data).toEqual([]);
+  await expect(noEmployeeResults(page)).toBeVisible();
+}
+
+test.describe("Nonexistent employees", () => {
+  test("HR searches for a nonexistent employee by ID and name", async ({ browser }) => {
+    const context = await browser.newContext({
+      baseURL: environment.baseURL, storageState: authStatePath, ignoreHTTPSErrors: true,
+    });
+    try {
+      await checkNonexistentEmployeeSearch(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("supervisor searches for a nonexistent employee by ID and name", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      baseURL: environment.baseURL, storageState: authStatePath, ignoreHTTPSErrors: true,
+    });
+    const token = randomUUID().replaceAll("-", "").slice(0, 10);
+    const password = `A${token}z9!`;
+    const people: { empNumber: number; firstName: string; lastName: string }[] = [];
+    let user: { id: number; userName: string } | undefined;
+    let managerContext: BrowserContext | undefined;
+    try {
+      for (const [prefix, id] of [["Mgr", `M${token.slice(0, 9)}`], ["QA", token]] as const) {
+        people.push(await responseData(await context.request.post("/web/index.php/api/v2/pim/employees", {
+          data: { firstName: `${prefix}${token.slice(0, 5)}`, lastName: `Pim${token.slice(5)}`, employeeId: id },
+        })));
+      }
+      const methods = await responseData<{ id: number; name: string }[]>(
+        await context.request.get("/web/index.php/api/v2/pim/reporting-methods"),
+      );
+      const direct = methods.find((method) => method.name === "Direct");
+      if (!direct) throw new Error("A Direct reporting method is required.");
+      await responseData(await context.request.post(`/web/index.php/api/v2/pim/employees/${people[1].empNumber}/supervisors`, {
+        data: { empNumber: people[0].empNumber, reportingMethodId: direct.id },
+      }));
+      const createdUser = await responseData<{ id: number; userName: string }>(await context.request.post("/web/index.php/api/v2/admin/users", {
+        data: { username: `manager${token}`, password, status: true, userRoleId: 2, empNumber: people[0].empNumber },
+      }));
+      user = createdUser;
+      managerContext = await browser.newContext({ baseURL: environment.baseURL, ignoreHTTPSErrors: true });
+      const managerPage = await managerContext.newPage();
+      await managerPage.goto(appRoutes.login);
+      await managerPage.locator('input[name="username"]').fill(createdUser.userName);
+      await managerPage.locator('input[name="password"]').fill(password);
+      await managerPage.getByRole("button", { name: "Login" }).click();
+      await expect(managerPage).toHaveURL(/\/dashboard\/index/);
+      await checkNonexistentEmployeeSearch(managerPage);
+    } finally {
+      const errors: unknown[] = [];
+      const attempt = async (action: () => Promise<void>) => {
+        try { await action(); } catch (error) { errors.push(error); }
+      };
+      if (managerContext) {
+        const createdContext = managerContext;
+        await attempt(() => createdContext.close());
+      }
+      if (user) {
+        const createdUser = user;
+        await attempt(async () => {
+          const current = await responseData<{ userName: string }>(await context.request.get(`/web/index.php/api/v2/admin/users/${createdUser.id}`));
+          expect(current.userName).toBe(createdUser.userName);
+          await responseData(await context.request.delete("/web/index.php/api/v2/admin/users", { data: { ids: [createdUser.id] } }));
+        });
+      }
+      for (const person of people) {
+        await attempt(async () => {
+          const current = await responseData<typeof person>(await context.request.get(`/web/index.php/api/v2/pim/employees/${person.empNumber}`));
+          expect(current).toMatchObject(person);
+          await responseData(await context.request.delete("/web/index.php/api/v2/pim/employees", { data: { ids: [person.empNumber] } }));
+        });
+      }
+      await attempt(() => context.close());
+      if (errors.length) throw new AggregateError(errors, "PIM test cleanup failed");
+    }
+  });
+});
 
 test.describe("Employee management workflow", () => {
   // Exercise the complete create, verify, edit, verify, and delete journey with run-unique data.

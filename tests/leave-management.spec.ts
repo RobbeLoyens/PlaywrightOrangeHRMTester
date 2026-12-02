@@ -486,6 +486,50 @@ leaveTest.describe("Leave management edge cases", () => {
 leaveTest.describe("Leave management negative cases", () => {
   leaveTest.setTimeout(120_000);
 
+  leaveTest("admin cannot assign an entitlement to a nonexistent employee", async ({ scenario }) => {
+    const page = scenario.adminPage;
+    await page.goto(`${leaveRoot}/addLeaveEntitlement`);
+    const employee = field(page, "Employee Name");
+    await employee.locator("input").fill(scenario.employee.firstName);
+    await page.getByRole("option", {
+      name: `${scenario.employee.firstName} ${scenario.employee.lastName}`, exact: true,
+    }).click();
+    await select(page, "Leave Type", scenario.leaveType.name);
+    await field(page, "Entitlement").locator("input").fill("5");
+    await employee.locator("input").fill(`Missing${randomUUID().replaceAll("-", "")}`);
+    await expect(page.getByText("No Records Found", { exact: true })).toBeVisible();
+    const creates: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/v2/leave/leave-entitlements")) {
+        creates.push(request.url());
+      }
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(employee.locator(".oxd-input-field-error-message")).toContainText(/invalid/i);
+    await expect(page.getByRole("button", { name: "Confirm", exact: true })).not.toBeVisible();
+    expect(creates).toHaveLength(0);
+    await expectEntitlementUnchanged(scenario);
+  });
+
+  leaveTest("supervisor cannot search leave using a nonexistent employee", async ({ scenario }) => {
+    await applyViaApi(scenario);
+    const page = scenario.managerPage;
+    await page.goto(`${leaveRoot}/viewLeaveList`);
+    const employee = field(page, "Employee Name");
+    await employee.locator("input").fill(scenario.employee.firstName);
+    await page.getByRole("option", {
+      name: `${scenario.employee.firstName} ${scenario.employee.lastName}`, exact: true,
+    }).click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const row = page.getByRole("row").filter({ hasText: scenario.leaveType.name });
+    await expect(row).toContainText("Pending Approval");
+    await employee.locator("input").fill(`Missing${randomUUID().replaceAll("-", "")}`);
+    await expect(page.getByText("No Records Found", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(employee.locator(".oxd-input-field-error-message")).toContainText(/invalid/i);
+    await expect(row).toContainText("Pending Approval");
+  });
+
   leaveTest("rejects a negative entitlement without changing the existing balance", async ({ scenario }) => {
     const response = await scenario.admin.post(`${api}/leave/leave-entitlements`, {
       data: {

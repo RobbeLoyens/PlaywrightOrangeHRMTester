@@ -26,6 +26,7 @@ A TypeScript and Playwright Test starter framework for the OrangeHRM demo applic
 │   ├── recruitment-candidates.spec.ts # Candidate lifecycle and validation
 │   ├── recruitment-hiring.spec.ts # Two-candidate hiring workflow
 │   ├── leave-management.spec.ts # Leave lifecycle, negative and edge scenarios
+│   ├── performance-review.spec.ts # HR, employee and supervisor review workflow
 │   └── smoke.spec.ts        # Post-deployment smoke checks
 ├── utils/
 │   ├── authState.ts         # Shared path for generated admin storage state
@@ -76,6 +77,11 @@ job title and `manda akhil user` hiring manager. Skills are stored in the vacanc
 because the vacancy form has no separate skills field. The test disables public posting and
 attempts cleanup even if a later step fails.
 
+Run employee management with `npx playwright test employee-management.spec.ts --project=chromium`.
+HR and supervisor scenarios search for nonexistent employee IDs and names and verify that
+the free-text searches return no records. The supervisor scenario creates temporary users
+and employees and removes them after the test; use a disposable test instance.
+
 Run the candidate scenarios with `npx playwright test tests/recruitment-candidates.spec.ts --project=chromium`.
 They create uniquely identified candidates, upload and download a text resume, search and
 delete records, and check required fields, email, name characters, file types and the 1 MB
@@ -96,13 +102,15 @@ This mutating suite is intended for a disposable test instance, not production. 
 unique employee and supervisor accounts and a unique Annual Leave type, assigns 20 days,
 applies for and approves three working days, and verifies the 17-day balance. Separate
 negative tests exercise entitlement validation (including non-numeric values through the form
-and API), invalid dates, an empty supervisor search,
+and API), invalid dates, nonexistent employees in entitlement assignment and supervisor
+leave search, an empty supervisor search,
 unauthorized approval, pending status and balance restoration after cancellation. Edge tests
 cover fractional entitlements, single-day and half-day requests, repeat approval, mixed
 statuses for the same leave type, and half-day balance calculations. Run just the edge
 tests with `npx playwright test leave-management.spec.ts --project=chromium --grep=edge`.
 The suite uses the configured administrator and creates temporary ESS accounts because no dedicated
-employee or manager credentials are configured by this framework.
+employee or manager credentials are configured by this framework. Unlike PIM's free-text search,
+the Leave employee fields require a valid autocomplete selection.
 
 The suite requires an English UI, an administrator with user, employee and leave permissions,
 a Direct reporting method, and three consecutive full workdays without holidays remaining
@@ -111,6 +119,26 @@ leave type through OrangeHRM's API, which marks types as deleted rather than pur
 Cleanup failures are reported; interrupted runs may require manual cleanup. The demo displays
 approved future leave as **Scheduled**. Audit-trail verification is explicitly marked
 `fixme`: no audit-trail screen or API was identified on the inspected demo.
+
+Run performance reviews with `npx playwright test performance-review.spec.ts --project=chromium`.
+This mutating suite is intended for a disposable test instance, not production. It creates a
+unique job title, KPIs, employee, supervisor, unrelated employee, and ESS accounts. HR saves
+and activates a review, the employee saves and completes a self-evaluation, and the supervisor
+saves feedback and completes the review. It checks draft privacy, unauthorized access,
+required fields, rating boundaries, persistence, and completed-review visibility. Separate
+scenarios check nonexistent employee names in HR's review form and the supervisor's employee
+review search, negative and non-numeric ratings, and preservation of special characters and
+emoji in employee and supervisor comments. The emoji preservation scenarios currently fail
+on the public demo: saved emoji are replaced with question marks.
+Tests also require reviews for 2088-2099 to be rejected when saved or activated. Both
+currently fail on the public demo, which creates the reviews instead.
+
+OrangeHRM Starter uses individual employee reviews with job-title KPIs, rather than a
+separate review-cycle object or bulk assignment; supervisor finalization is called **Complete**.
+The suite requires an English UI, an administrator with employee, user, job-title and
+performance permissions, and a Direct reporting method. It removes its uniquely identified
+reviews, accounts, employees, KPIs and job title through the API. Cleanup failures are
+reported; interrupted runs may require manual cleanup.
 
 ## Smoke-test strategy
 
